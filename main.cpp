@@ -213,23 +213,60 @@ int main()
         {
             auto current_player = contexts[i];
             IntVec2 current_cp_pos = checkpoints[current_player.checkpoint_id];
-            IntVec2 target_pos = checkpoints[current_player.checkpoint_id] - current_player.position_d1 * 3;
+
+            // Improved physics-based prediction: simulate friction (0.85 per turn)
+            IntVec2 predicted_pos = current_player.position;
+            IntVec2 predicted_vel = current_player.position_d1;
+            for(int t = 0; t < 3; t++) {
+                predicted_pos = predicted_pos + predicted_vel;
+                predicted_vel = predicted_vel * 0.85f;
+            }
+
+            IntVec2 base_target = checkpoints[current_player.checkpoint_id];
+
+            // Racing line optimization: aim for inside of turns
+            if(i == 0) { // Only for racing pod
+                IntVec2 to_current_cp = checkpoints[current_player.checkpoint_id] - current_player.position;
+                IntVec2 to_next_cp = checkpoints[current_player.checkpoint_id + 1] - checkpoints[current_player.checkpoint_id];
+
+                // Calculate turn direction using cross product
+                IntVec3 cross = IntVec2::Cross(to_current_cp.Normalized(), to_next_cp.Normalized());
+                float turn_sharpness = cross._z;
+
+                // Offset perpendicular to approach direction (inside the turn)
+                if(fabs(turn_sharpness) > 0.3) { // Significant turn
+                    IntVec2 perpendicular(-to_current_cp._y, to_current_cp._x);
+                    perpendicular = perpendicular.Normalized();
+
+                    // Offset toward inside of turn (300 units toward turn center)
+                    float offset = turn_sharpness > 0 ? -350.0f : 350.0f;
+                    base_target = base_target + perpendicular * offset;
+                }
+            }
+
+            IntVec2 target_pos = base_target - predicted_vel * 2;
             IntVec2 diff = target_pos - current_player.position;
             float next_checkpoint_dist = diff.Magnitude();
             float target_thrust = 100;
             float enemy_dist_min = std::min((current_player.position - enemy_contexts[0].position).Magnitude(), (current_player.position - enemy_contexts[1].position).Magnitude());
-            
-            float motion_to_target_dist = (diff - (IntVec2::dot(diff, current_player.position_d1.NormalizedOrDefault()) * current_player.position_d1.Normalized())).Magnitude();
 
-            if(motion_to_target_dist < 300 && diff.Magnitude() < current_player.position_d1.Magnitude() * 2 )
+            float motion_to_target_dist = (diff - (IntVec2::dot(diff, current_player.position_d1.NormalizedOrDefault()) * current_player.position_d1.Normalized())).Magnitude();
+            float speed = current_player.position_d1.Magnitude();
+
+            // Earlier turn detection with better lookahead
+            IntVec2 next_cp_diff = checkpoints[current_player.checkpoint_id + 1] - current_player.position;
+            float angle_to_next_cp = IntVec2::AngleBetweenDeg(current_player.position_d1, next_cp_diff);
+
+            if((motion_to_target_dist < 400 && diff.Magnitude() < speed * 3) ||
+               (diff.Magnitude() < 1800 && angle_to_next_cp < 100))
             {
-                target_pos = checkpoints[current_player.checkpoint_id + 1] - current_player.position_d1 * 3;
+                target_pos = checkpoints[current_player.checkpoint_id + 1] - predicted_vel * 2;
                 IntVec2 diff = target_pos - current_player.position;
                 float _angle_to_target = IntVec2::AngleBetweenDeg( current_player.GetLookVector() , diff);
 
                 cerr << "angle to chosen target " <<  _angle_to_target << endl;
 
-                if (_angle_to_target > 35)
+                if (_angle_to_target > 30)
                 {
                     target_thrust = 0;
                 }
@@ -240,15 +277,15 @@ int main()
             float angle_to_target = IntVec2::AngleBetweenDeg( current_player.GetLookVector() , diff);
             diff = target_pos - current_player.position;
             float dot_velocity_against_diff = IntVec2::dot(current_player.position_d1.Normalized(), diff.Normalized());
-            
-            if ( angle_to_target > 55)
-            {
-                target_thrust = 50;
-            }
 
-            if ( angle_to_target > 75)
+            // Speed-dependent thrust reduction for better cornering
+            if (angle_to_target > 90 || (angle_to_target > 45 && speed > 400))
             {
                 target_thrust = 0;
+            }
+            else if (angle_to_target > 60 || (angle_to_target > 35 && speed > 450))
+            {
+                target_thrust = 50;
             }
 
             if(current_player.shield_cooldown > 0)
@@ -398,7 +435,8 @@ int main()
                 }
             }
 
-            if(i != 1 && !current_player.boost_used && next_checkpoint_dist > 4000 && target_thrust > 50)
+            // Improved boost logic: only boost when well-aligned and on long straights
+            if(i != 1 && !current_player.boost_used && next_checkpoint_dist > 5000 && target_thrust > 50 && angle_to_target < 10)
             {
                 cout << (int)target_pos._x << " " << (int)target_pos._y << " BOOST" << endl;
                 current_player.boost_used = true;
